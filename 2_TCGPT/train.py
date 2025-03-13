@@ -2,7 +2,10 @@ import torch
 from torch import nn, optim
 import torch.utils.data as tud
 import pickle
+import time
+from tqdm import tqdm
 from model import *
+
 
 class MyDataSet(tud.Dataset):
     """
@@ -59,48 +62,87 @@ def epoch_time(start_time, end_time):
     elapsed_secs = int(elapsed_time - (elapsed_mins * 60))
     return elapsed_mins, elapsed_secs
 
-def train(model, data_loader, clip=1):
+def train(model, train_loader, valid_loader, clip=1):
     model.train()
+
     criterion = nn.CrossEntropyLoss(ignore_index=0).to(device)
-    optimizer = optim.Adam(model.parameters(), lr=1e-4)
+    optimizer = optim.AdamW(
+        model.parameters(),
+        lr=1e-4,
+        weight_decay=0.01  # Add weight decay parameter
+    )
+
+    # Add learning rate scheduler
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(
+        optimizer,
+        T_max=epochs,  # Total number of epochs
+        eta_min=1e-6   # Minimum learning rate
+    )
+
+    best_valid_loss = float('inf')
 
     for epoch in range(epochs):
+        # Training
+        model.train()
         epoch_loss = 0
         start_time = time.time()
-        for i, (dec_inputs, dec_outputs) in enumerate(tqdm(data_loader)):
         
+        for i, (dec_inputs, dec_outputs) in enumerate(tqdm(train_loader)):
             optimizer.zero_grad()
-
             dec_inputs, dec_outputs = dec_inputs.to(device), dec_outputs.to(device)
             outputs, dec_self_attns = model(dec_inputs)
-
             loss = criterion(outputs, dec_outputs.view(-1))
             epoch_loss += loss.item()
             loss.backward()
-
             torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
-
             optimizer.step()
+            
+        train_loss = epoch_loss / len(train_loader)
+        
+        # Validation
+        model.eval()
+        valid_loss = 0
+        
+        with torch.no_grad():
+            for i, (dec_inputs, dec_outputs) in enumerate(valid_loader):
+                dec_inputs, dec_outputs = dec_inputs.to(device), dec_outputs.to(device)
+                outputs, dec_self_attns = model(dec_inputs)
+                loss = criterion(outputs, dec_outputs.view(-1))
+                valid_loss += loss.item()
+                
+        valid_loss = valid_loss / len(valid_loader)
+        
+        # Save the best model
+        if valid_loss < best_valid_loss:
+            best_valid_loss = valid_loss
+            torch.save(model.state_dict(), './assets/TCGPT_best.pt')
+            
         end_time = time.time()
-
-        torch.save(model.state_dict(), 'TCGPT.pt')
-
         epoch_mins, epoch_secs = epoch_time(start_time, end_time)
+        
         print(f'Epoch: {epoch + 1:02} | Time: {epoch_mins}m {epoch_secs}s')
-        print(f'\tTrain Loss: {train_loss:.3f}')
+        print(f'\tTrain Loss: {train_loss:.3f} | Valid Loss: {valid_loss:.3f}')
 
 if __name__== '__main__':
-    with open('./data/train_data.pkl', 'rb') as f:
-        train_data = pickle.load(f)
-    train_num_data = list(train_data)
-
-    batch_size = 8
+    batch_size = 32
     epochs = 30
-    dataset = MyDataSet(train_num_data)
-    data_loader = tud.DataLoader(dataset, batch_size=batch_size, collate_fn=dataset.batch_padding)
 
+    with open('./data/train_data_05.pkl', 'rb') as f:
+        train_data = pickle.load(f)
+    
+    full_dataset = list(train_data)
+    total_size = len(full_dataset)
+
+    train_dataset = MyDataSet(full_dataset[0:int(0.9*total_size)])
+    valid_dataset = MyDataSet(full_dataset[int(0.9*total_size) :])
+
+    train_loader = tud.DataLoader(train_dataset, batch_size=batch_size, collate_fn=train_dataset.batch_padding)
+    valid_loader = tud.DataLoader(valid_dataset, batch_size=batch_size, collate_fn=valid_dataset.batch_padding)
+    
+    # initiate the model
     model = GPT().to(device)
 
     # model.load_state_dict(torch.load('GPT2.pt'))
 
-    train(model, data_loader)
+    # train the model
+    train(model, train_loader, valid_loader)
