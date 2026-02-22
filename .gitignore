@@ -5,3 +5,11 @@ __pycache__
 *.npy
 *.png
 *.svg
+*.nc
+*.mat
+Map_Mask
+# Data_Processing
+Decay
+Data
+Design_Wind
+台风模型验证数据
